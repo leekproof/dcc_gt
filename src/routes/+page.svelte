@@ -524,7 +524,7 @@
 
 				<h1>Humanities/Arts<br /><em>Quiz.</em></h1>
 
-				<p class="welcome-subtitle">How, What, Why and When?</p>
+				<p class="welcome-subtitle">How, What, Why and When? - Made for GT Unfurled</p>
 
 				<div class="welcome-decoration">
 					<div class="decoration-circle"></div>
@@ -934,6 +934,7 @@
 	<footer>
 		<span>{stage === 'welcome' ? 'HUMANITIES & ARTS' : subject.toUpperCase()}</span>
 		<span>AN EXPLORATION OF YOU</span>
+		<span>Made with ❤️ by Manik Sharma and Shashwat Singh.</span>
 	</footer>
 </main>
 

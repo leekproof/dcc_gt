@@ -484,13 +484,13 @@
 </script>
 
 <svelte:head>
-	<title>Results — Humanities Quiz</title>
+	<title>Results — Humanities/Arts Quiz</title>
 	<meta name="robots" content="noindex, nofollow" />
 </svelte:head>
 
 <div class="admin-shell">
 	<header class="topbar">
-		<a href="/" class="brand">HUMANITIES<span>.</span></a>
+		<a href="/" class="brand">GT UNFURLED<span>.</span></a>
 
 		<div class="top-right">
 			<span class="status">ADMIN / RESULTS</span>
@@ -941,8 +941,9 @@
 				{/if}
 			</section>
 			<footer class="footer">
-				<span>HUMANITIES QUIZ / ADMIN</span>
+				<span>HUMANITIES/ARTS QUIZ / ADMIN</span>
 				<span>{total} TOTAL SUBMISSIONS</span>
+				<span>Made with ❤️ by Manik Sharma and Shashwat Singh.</span>
 			</footer>
 		</main>
 	{/if}

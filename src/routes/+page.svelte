@@ -1,4 +1,10 @@
 <script>
+	import { db, getFirebaseAuth } from '#lib/firebase';
+	import { signInAnonymously } from 'firebase/auth';
+	import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+
+	let saving = $state(false);
+	let saveError = $state('');
 	let stage = $state('welcome');
 	let selectedTrack = $state('');
 	let step = $state(0);
@@ -34,7 +40,7 @@
 		{
 			id: 'age',
 			number: '02 / 10',
-			heading: `Hello, ${answers.name || 'there'}.`,
+			heading: () => `Hello, ${answers.name || 'there'}.`,
 			question: 'How old are you?',
 			placeholder: 'Your age...',
 			visual: 'person',
@@ -119,8 +125,40 @@
 		}
 	];
 
+	async function saveResponse() {
+		saving = true;
+		saveError = '';
+
+		try {
+			const auth = getFirebaseAuth();
+
+			if (!auth.currentUser) {
+				await signInAnonymously(auth);
+			}
+
+			await addDoc(collection(db, 'responses'), {
+				name: String(answers.name).trim(),
+				age: Number(answers.age),
+				track: selectedTrack,
+				answers: { ...answers },
+				submittedAt: serverTimestamp()
+			});
+
+			completed = true;
+		} catch (error) {
+			console.error('Firebase submission failed:', error);
+			saveError = 'Your response could not be submitted. Please try again.';
+		} finally {
+			saving = false;
+		}
+	}
+
 	let current = $derived({
 		...questions[step],
+		heading:
+			typeof questions[step].heading === 'function'
+				? questions[step].heading()
+				: questions[step].heading,
 		question:
 			typeof questions[step].question === 'function'
 				? questions[step].question(subject)
@@ -129,11 +167,15 @@
 
 	function chooseTrack(track) {
 		selectedTrack = track;
-		stage = 'quiz';
+		stage = 'disclaimer';
 		step = 0;
 	}
 
-	function submitAnswer() {
+	function startQuiz() {
+		stage = 'quiz';
+	}
+
+	async function submitAnswer() {
 		const id = current.id;
 		const rawValue = String(answers[id] ?? '').trim();
 
@@ -152,11 +194,11 @@
 		}
 
 		if (step === questions.length - 1) {
-			completed = true;
-		} else {
-			step++;
-			setTimeout(() => inputElement?.focus(), 100);
+			await saveResponse();
+			return;
 		}
+
+		step++;
 	}
 
 	function goBack() {
@@ -164,7 +206,7 @@
 			step--;
 			setTimeout(() => inputElement?.focus(), 100);
 		} else {
-			stage = 'selection';
+			stage = 'disclaimer';
 		}
 	}
 
@@ -256,6 +298,46 @@
 					← Go back
 				</button>
 			</section>
+		{:else if stage === 'disclaimer'}
+			<section class="disclaimer screen-enter">
+				<p class="eyebrow">{subject.toUpperCase()} · BEFORE WE BEGIN</p>
+
+				<h1>A little<br /><em>note.</em></h1>
+
+				<div class="disclaimer-card">
+					<div class="disclaimer-symbol">i</div>
+
+					<h2>Before you continue.</h2>
+
+					<p>
+						This quiz explores your thoughts and experiences relating to {subject}.
+					</p>
+
+					<p>
+						Your name, age and responses will be collected, and some will be displayed publically in
+						an exhibition, of how people treat humanities and arts students in society.
+					</p>
+
+					<p>
+						These will only be displayed in the exhibition, and will be deleted afterwards. Your
+						responses will never be used for any other purposes, or shared with third parties, for
+						any reason. Please do not share personal information in your responses.
+					</p>
+
+					<p class="disclaimer-final">
+						By continuing, you acknowledge that your responses will be submitted.
+					</p>
+				</div>
+
+				<button class="primary-button" onclick={startQuiz}>
+					<span>I understand, continue</span>
+					<span class="button-arrow">↗</span>
+				</button>
+
+				<button class="back-button" onclick={() => (stage = 'selection')}>
+					← Choose another field
+				</button>
+			</section>
 		{:else if !completed}
 			<section class:question-right={step % 2 === 1} class="question screen-enter">
 				<div class="question-content">
@@ -283,9 +365,17 @@
 								required
 							/>
 
-							<button type="submit" aria-label="Continue">
-								<span class="enter-arrow">↵</span>
+							<button
+								type="submit"
+								aria-label={saving ? 'Submitting' : 'Continue'}
+								disabled={saving}
+							>
+								<span class="enter-arrow">{saving ? '…' : '↵'}</span>
 							</button>
+
+							{#if saveError}
+								<p class="error">{saveError}</p>
+							{/if}
 						</div>
 					</form>
 
@@ -740,6 +830,76 @@
 		align-self: center;
 	}
 
+	/* Disclaimer */
+
+	.disclaimer {
+		width: 100%;
+		max-width: 650px;
+		margin: 0 auto;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		text-align: center;
+	}
+
+	.disclaimer h1 {
+		font-family: 'Instrument Serif', serif;
+		font-size: clamp(75px, 10vw, 115px);
+		font-weight: 400;
+		line-height: 0.85;
+		letter-spacing: -3px;
+		margin: 0 0 35px;
+	}
+
+	.disclaimer h1 em {
+		color: #d93b32;
+		font-weight: 400;
+	}
+
+	.disclaimer-card {
+		width: 100%;
+		padding: 30px;
+		background: #f4eee0;
+		border: 1.5px solid #211f18;
+		text-align: left;
+		margin-bottom: 30px;
+		box-shadow: 7px 7px 0 #211f18;
+	}
+
+	.disclaimer-symbol {
+		width: 35px;
+		height: 35px;
+		display: grid;
+		place-items: center;
+		border-radius: 50%;
+		background: #2879a7;
+		color: white;
+		font-family: 'Instrument Serif', serif;
+		font-size: 25px;
+		margin-bottom: 20px;
+	}
+
+	.disclaimer-card h2 {
+		font-family: 'Instrument Serif', serif;
+		font-size: 32px;
+		font-weight: 400;
+		margin: 0 0 18px;
+	}
+
+	.disclaimer-card p {
+		font-size: 12px;
+		line-height: 1.9;
+		opacity: 0.8;
+		margin: 0 0 15px;
+	}
+
+	.disclaimer-card .disclaimer-final {
+		border-top: 1px solid #211f18;
+		padding-top: 15px;
+		margin: 20px 0 0;
+		opacity: 1;
+	}
+
 	/* Questions */
 
 	.question {
@@ -769,6 +929,7 @@
 	.question-right .question-content {
 		grid-column: 2;
 	}
+
 	.question-right .visual {
 		grid-column: 1;
 	}
@@ -893,6 +1054,7 @@
 	.name-tag:hover {
 		transform: rotate(2deg) translateY(-5px);
 	}
+
 	.tag-top {
 		background: #d93b32;
 		color: white;
@@ -901,11 +1063,13 @@
 		letter-spacing: 4px;
 		padding: 10px;
 	}
+
 	.tag-middle {
 		font-size: 10px;
 		letter-spacing: 3px;
 		padding: 12px 0 4px;
 	}
+
 	.tag-name {
 		font-family: 'Instrument Serif', serif;
 		font-size: 38px;
@@ -922,6 +1086,7 @@
 		align-items: center;
 		transform: scale(1.1);
 	}
+
 	.person-head {
 		width: 100px;
 		height: 100px;
@@ -930,34 +1095,40 @@
 		position: relative;
 		z-index: 2;
 	}
+
 	.person-hair {
 		height: 25px;
 		background: #49372b;
 		border-bottom: 3px solid #211f18;
 	}
+
 	.person-eyes {
 		display: flex;
 		justify-content: center;
 		gap: 27px;
 		margin-top: 18px;
 	}
+
 	.person-eyes i {
 		width: 10px;
 		height: 8px;
 		background: #f3f0e5;
 		border: 2px solid #211f18;
 	}
+
 	.person-mouth {
 		width: 24px;
 		height: 5px;
 		background: #70412e;
 		margin: 10px auto;
 	}
+
 	.person-body {
 		display: flex;
 		width: 160px;
 		height: 110px;
 	}
+
 	.person-shirt {
 		width: 90px;
 		background: #2879a7;
@@ -969,24 +1140,29 @@
 		color: white;
 		gap: 3px;
 	}
+
 	.person-shirt span {
 		font-size: 11px;
 		letter-spacing: 2px;
 	}
+
 	.person-shirt strong {
 		font-size: 25px;
 	}
+
 	.person-arm {
 		width: 35px;
 		background: #b9784e;
 		border: 3px solid #211f18;
 	}
+
 	.person-legs {
 		display: flex;
 		gap: 8px;
 		width: 90px;
 		height: 65px;
 	}
+
 	.person-legs i {
 		flex: 1;
 		background: #344d85;
@@ -1003,6 +1179,7 @@
 		align-items: center;
 		justify-content: center;
 	}
+
 	.sun {
 		position: absolute;
 		width: 95px;
@@ -1012,6 +1189,7 @@
 		top: 15px;
 		right: 20px;
 	}
+
 	.open-book {
 		display: flex;
 		width: 230px;
@@ -1021,6 +1199,7 @@
 		transform: rotate(-7deg);
 		filter: drop-shadow(7px 8px 0 #211f18);
 	}
+
 	.book-page {
 		flex: 1;
 		background: #f4eee0;
@@ -1030,25 +1209,31 @@
 		flex-direction: column;
 		gap: 12px;
 	}
+
 	.book-page:first-child {
 		border-radius: 8px 0 0 8px;
 	}
+
 	.book-page:last-child {
 		border-radius: 0 8px 8px 0;
 	}
+
 	.book-page span {
 		height: 3px;
 		background: #a6a080;
 	}
+
 	.little-star {
 		position: absolute;
 		font-size: 32px;
 		color: #d93b32;
 	}
+
 	.star-one {
 		left: 5px;
 		top: 35px;
 	}
+
 	.star-two {
 		right: 0;
 		bottom: 25px;
@@ -1061,6 +1246,7 @@
 		height: 290px;
 		position: relative;
 	}
+
 	.thought-circle {
 		position: absolute;
 		display: grid;
@@ -1072,6 +1258,7 @@
 		background: #f4eee0;
 		z-index: 2;
 	}
+
 	.circle-one {
 		width: 75px;
 		height: 75px;
@@ -1079,6 +1266,7 @@
 		left: 20px;
 		transform: rotate(-10deg);
 	}
+
 	.circle-two {
 		width: 85px;
 		height: 85px;
@@ -1086,12 +1274,14 @@
 		right: 10px;
 		background: #d9a34c;
 	}
+
 	.circle-three {
 		width: 70px;
 		height: 70px;
 		bottom: 5px;
 		right: 25px;
 	}
+
 	.thought-head {
 		position: absolute;
 		width: 115px;
@@ -1102,6 +1292,7 @@
 		bottom: 15px;
 		left: 85px;
 	}
+
 	.thought-face {
 		width: 45px;
 		height: 5px;
@@ -1110,17 +1301,20 @@
 		bottom: 40px;
 		left: 32px;
 	}
+
 	.thought-dot {
 		position: absolute;
 		background: #211f18;
 		border-radius: 50%;
 	}
+
 	.dot-one {
 		width: 14px;
 		height: 14px;
 		left: 45px;
 		top: 110px;
 	}
+
 	.dot-two {
 		width: 9px;
 		height: 9px;
@@ -1140,12 +1334,14 @@
 		gap: 15px;
 		padding-bottom: 30px;
 	}
+
 	.family-person {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		z-index: 1;
 	}
+
 	.family-head {
 		width: 55px;
 		height: 58px;
@@ -1153,6 +1349,7 @@
 		border: 2px solid #211f18;
 		border-radius: 45% 45% 40% 40%;
 	}
+
 	.family-body {
 		width: 70px;
 		height: 90px;
@@ -1160,15 +1357,19 @@
 		border: 2px solid #211f18;
 		border-radius: 12px 12px 0 0;
 	}
+
 	.family-two .family-body {
 		background: #d9a34c;
 	}
+
 	.family-three .family-body {
 		background: #d93b32;
 	}
+
 	.family-two {
 		transform: translateY(-15px);
 	}
+
 	.family-table {
 		position: absolute;
 		bottom: 0;
@@ -1178,6 +1379,7 @@
 		background: #70412e;
 		border: 2px solid #211f18;
 	}
+
 	.family-heart {
 		position: absolute;
 		top: 10px;
@@ -1195,6 +1397,7 @@
 		display: grid;
 		place-items: center;
 	}
+
 	.paper {
 		width: 180px;
 		height: 225px;
@@ -1205,21 +1408,25 @@
 		padding: 25px 18px;
 		position: relative;
 	}
+
 	.paper-heading {
 		width: 80%;
 		height: 8px;
 		background: #d93b32;
 		margin-bottom: 25px;
 	}
+
 	.paper-line {
 		width: 100%;
 		height: 3px;
 		background: #b9b39c;
 		margin-bottom: 15px;
 	}
+
 	.paper-line.short {
 		width: 60%;
 	}
+
 	.paper-grade {
 		position: absolute;
 		right: 15px;
@@ -1229,6 +1436,7 @@
 		color: #d93b32;
 		transform: rotate(8deg);
 	}
+
 	.pencil {
 		position: absolute;
 		width: 12px;
@@ -1239,6 +1447,7 @@
 		right: 15px;
 		bottom: 15px;
 	}
+
 	.grade-star {
 		position: absolute;
 		top: 15px;
@@ -1256,6 +1465,7 @@
 		display: grid;
 		place-items: center;
 	}
+
 	.globe {
 		width: 190px;
 		height: 190px;
@@ -1266,12 +1476,14 @@
 		position: relative;
 		box-shadow: 9px 10px 0 #211f18;
 	}
+
 	.globe-land {
 		position: absolute;
 		background: #d9a34c;
 		border: 2px solid #211f18;
 		border-radius: 45% 35% 50% 30%;
 	}
+
 	.land-one {
 		width: 75px;
 		height: 65px;
@@ -1279,6 +1491,7 @@
 		left: 25px;
 		transform: rotate(25deg);
 	}
+
 	.land-two {
 		width: 55px;
 		height: 95px;
@@ -1286,6 +1499,7 @@
 		right: 35px;
 		transform: rotate(-25deg);
 	}
+
 	.land-three {
 		width: 35px;
 		height: 45px;
@@ -1293,6 +1507,7 @@
 		left: 45px;
 		transform: rotate(15deg);
 	}
+
 	.globe-line {
 		position: absolute;
 		width: 100%;
@@ -1301,6 +1516,7 @@
 		border-radius: 50%;
 		top: 60px;
 	}
+
 	.world-orbit {
 		position: absolute;
 		width: 270px;
@@ -1308,12 +1524,15 @@
 		border: 2px solid #211f18;
 		border-radius: 50%;
 	}
+
 	.orbit-one {
 		transform: rotate(35deg);
 	}
+
 	.orbit-two {
 		transform: rotate(-35deg);
 	}
+
 	.world-star {
 		position: absolute;
 		right: 10px;
@@ -1331,6 +1550,7 @@
 		display: grid;
 		place-items: center;
 	}
+
 	.human-head {
 		width: 140px;
 		height: 175px;
@@ -1339,6 +1559,7 @@
 		border-radius: 48% 48% 42% 42%;
 		position: relative;
 	}
+
 	.human-hair {
 		position: absolute;
 		top: -5px;
@@ -1349,6 +1570,7 @@
 		border: 2px solid #211f18;
 		border-radius: 60% 60% 10% 10%;
 	}
+
 	.human-eye {
 		position: absolute;
 		top: 85px;
@@ -1358,10 +1580,12 @@
 		background: #211f18;
 		border-radius: 50%;
 	}
+
 	.human-eye.second {
 		left: auto;
 		right: 35px;
 	}
+
 	.human-smile {
 		position: absolute;
 		bottom: 35px;
@@ -1371,6 +1595,7 @@
 		border-bottom: 3px solid #211f18;
 		border-radius: 50%;
 	}
+
 	.human-heart {
 		position: absolute;
 		left: 10px;
@@ -1378,6 +1603,7 @@
 		color: #d93b32;
 		font-size: 55px;
 	}
+
 	.human-thought {
 		position: absolute;
 		top: 5px;
@@ -1392,6 +1618,7 @@
 		font-family: 'Instrument Serif', serif;
 		font-size: 38px;
 	}
+
 	.human-rays {
 		position: absolute;
 		width: 230px;
@@ -1409,6 +1636,7 @@
 		position: relative;
 		overflow: hidden;
 	}
+
 	.success-sun {
 		position: absolute;
 		width: 105px;
@@ -1418,6 +1646,7 @@
 		top: 15px;
 		left: 100px;
 	}
+
 	.success-hill {
 		position: absolute;
 		width: 260px;
@@ -1426,16 +1655,19 @@
 		border-radius: 50% 50% 0 0;
 		bottom: -70px;
 	}
+
 	.hill-one {
 		background: #2879a7;
 		left: -100px;
 		transform: rotate(-10deg);
 	}
+
 	.hill-two {
 		background: #d9a34c;
 		right: -110px;
 		transform: rotate(10deg);
 	}
+
 	.success-path {
 		position: absolute;
 		width: 70px;
@@ -1447,6 +1679,7 @@
 		transform: rotate(15deg);
 		z-index: 1;
 	}
+
 	.success-flag {
 		position: absolute;
 		top: 80px;
@@ -1462,6 +1695,7 @@
 		height: 300px;
 		position: relative;
 	}
+
 	.future-window {
 		position: absolute;
 		width: 190px;
@@ -1474,6 +1708,7 @@
 		overflow: hidden;
 		box-shadow: 8px 8px 0 #211f18;
 	}
+
 	.window-sun {
 		width: 65px;
 		height: 65px;
@@ -1483,6 +1718,7 @@
 		top: 35px;
 		left: 65px;
 	}
+
 	.window-hill {
 		position: absolute;
 		width: 230px;
@@ -1493,6 +1729,7 @@
 		bottom: -55px;
 		left: -25px;
 	}
+
 	.future-plant {
 		position: absolute;
 		bottom: 20px;
@@ -1500,6 +1737,7 @@
 		width: 60px;
 		height: 100px;
 	}
+
 	.future-plant div {
 		position: absolute;
 		bottom: 0;
@@ -1509,6 +1747,7 @@
 		border: 2px solid #211f18;
 		border-radius: 0 0 10px 10px;
 	}
+
 	.future-plant i {
 		position: absolute;
 		bottom: 45px;
@@ -1521,14 +1760,17 @@
 		transform: rotate(-25deg);
 		transform-origin: bottom;
 	}
+
 	.future-plant i:nth-child(2) {
 		transform: rotate(30deg);
 		left: 5px;
 	}
+
 	.future-plant i:nth-child(3) {
 		transform: rotate(60deg);
 		left: 30px;
 	}
+
 	.future-star {
 		position: absolute;
 		top: 5px;
@@ -1557,6 +1799,7 @@
 		position: relative;
 		margin: 20px 0;
 	}
+
 	.complete-sun {
 		position: absolute;
 		width: 120px;
@@ -1566,6 +1809,7 @@
 		top: 0;
 		left: 60px;
 	}
+
 	.complete-book {
 		position: absolute;
 		width: 160px;
@@ -1578,6 +1822,7 @@
 		transform: rotate(-5deg);
 		box-shadow: 6px 6px 0 #211f18;
 	}
+
 	.complete-flower {
 		position: absolute;
 		font-size: 45px;
@@ -1585,6 +1830,7 @@
 		right: 0;
 		top: 10px;
 	}
+
 	.completion-note {
 		font-size: 10px;
 		letter-spacing: 2px;
@@ -1622,8 +1868,17 @@
 		.track-card {
 			min-height: 175px;
 		}
+
 		.track-title {
 			font-size: 36px;
+		}
+
+		.disclaimer-card {
+			padding: 22px;
+		}
+
+		.disclaimer-card p {
+			font-size: 11px;
 		}
 
 		.question {
@@ -1648,16 +1903,20 @@
 		.question-content h1 {
 			font-size: 72px;
 		}
+
 		.name-tag {
 			width: 230px;
 			min-height: 140px;
 		}
+
 		.tag-top {
 			font-size: 23px;
 		}
+
 		.person {
 			transform: scale(0.85);
 		}
+
 		footer {
 			font-size: 8px;
 			gap: 15px;

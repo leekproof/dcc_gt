@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { db, getFirebaseAuth } from '#lib/firebase';
 	import { signInAnonymously } from 'firebase/auth';
 	import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
@@ -9,6 +10,24 @@
 	let selectedTrack = $state('');
 	let step = $state(0);
 	let completed = $state(false);
+
+	let photoFile = $state<File | null>(null);
+	let audioBlob = $state<Blob | null>(null);
+	let videoBlob = $state<Blob | null>(null);
+
+	let photoPreview = $state('');
+	let audioPreview = $state('');
+	let videoPreview = $state('');
+
+	let mediaConsent = $state(false);
+	let mediaError = $state('');
+	let mediaUploading = $state(false);
+
+	let recording = $state<'audio' | 'video' | ''>('');
+
+	let activeStream: MediaStream | null = null;
+	let activeRecorder: MediaRecorder | null = null;
+	let recordingChunks: Blob[] = [];
 
 	let answers = $state({
 		name: '',
@@ -125,7 +144,7 @@
 		}
 	];
 
-	async function saveResponse() {
+	async function saveResponse(media: Record<string, unknown> = {}) {
 		saving = true;
 		saveError = '';
 
@@ -141,10 +160,12 @@
 				age: Number(answers.age),
 				track: selectedTrack,
 				answers: { ...answers },
+				...(Object.keys(media).length ? { media } : {}),
 				submittedAt: serverTimestamp()
 			});
 
 			completed = true;
+			stage = 'complete';
 		} catch (error) {
 			console.error('Firebase submission failed:', error);
 			saveError = 'Your response could not be submitted. Please try again.';
@@ -152,6 +173,256 @@
 			saving = false;
 		}
 	}
+
+	function revokePreview(url: string) {
+		if (url) URL.revokeObjectURL(url);
+	}
+
+	function setPhoto(file: File | null) {
+		mediaError = '';
+
+		if (
+			file &&
+			(!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) ||
+				file.size > 25 * 1024 * 1024)
+		) {
+			mediaError = 'Choose a JPG, PNG or WebP image under 25 MB.';
+			return;
+		}
+
+		revokePreview(photoPreview);
+		photoFile = file;
+		photoPreview = file ? URL.createObjectURL(file) : '';
+	}
+
+	function stopActiveStream() {
+		activeStream?.getTracks().forEach((track) => track.stop());
+		activeStream = null;
+	}
+
+	function getRecordingMime(kind: 'audio' | 'video') {
+		const candidates =
+			kind === 'audio'
+				? ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
+				: ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+
+		return candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? '';
+	}
+
+	async function startRecording(kind: 'audio' | 'video') {
+		mediaError = '';
+
+		try {
+			const constraints: MediaStreamConstraints =
+				kind === 'audio'
+					? { audio: true }
+					: {
+							audio: true,
+							video: {
+								facingMode: 'user',
+								width: { ideal: 1280 },
+								height: { ideal: 720 }
+							}
+						};
+
+			activeStream = await navigator.mediaDevices.getUserMedia(constraints);
+
+			const mimeType = getRecordingMime(kind);
+
+			if (!mimeType) {
+				throw new Error('Your browser does not support a compatible recording format.');
+			}
+
+			recordingChunks = [];
+
+			const recorder = new MediaRecorder(activeStream, { mimeType });
+			activeRecorder = recorder;
+			recording = kind;
+
+			recorder.ondataavailable = (event) => {
+				if (!event.data.size) return;
+
+				recordingChunks.push(event.data);
+
+				const totalSize = recordingChunks.reduce((sum, chunk) => sum + chunk.size, 0);
+
+				if (totalSize > 24 * 1024 * 1024) {
+					mediaError = 'Recording reached the size limit and was stopped.';
+					recorder.stop();
+				}
+			};
+
+			recorder.onerror = () => {
+				mediaError = 'Recording failed. Please try again.';
+				recording = '';
+				activeRecorder = null;
+				stopActiveStream();
+			};
+
+			recorder.onstop = () => {
+				const blob = new Blob(recordingChunks, {
+					type: recorder.mimeType || mimeType
+				});
+
+				if (blob.size > 0 && blob.size <= 25 * 1024 * 1024) {
+					if (kind === 'audio') {
+						revokePreview(audioPreview);
+						audioBlob = blob;
+						audioPreview = URL.createObjectURL(blob);
+					} else {
+						revokePreview(videoPreview);
+						videoBlob = blob;
+						videoPreview = URL.createObjectURL(blob);
+					}
+				} else if (blob.size > 25 * 1024 * 1024) {
+					mediaError = 'That recording is too large. Please record a shorter one.';
+				}
+
+				recordingChunks = [];
+				recording = '';
+				activeRecorder = null;
+				stopActiveStream();
+			};
+
+			recorder.start(1000);
+		} catch (error) {
+			console.error(error);
+
+			mediaError =
+				error instanceof Error ? error.message : 'Could not access your camera or microphone.';
+
+			recording = '';
+			stopActiveStream();
+		}
+	}
+
+	function stopRecording() {
+		if (activeRecorder && activeRecorder.state !== 'inactive') {
+			activeRecorder.stop();
+		}
+	}
+
+	function removeMedia(kind: 'photo' | 'audio' | 'video') {
+		if (kind === 'photo') {
+			revokePreview(photoPreview);
+			photoFile = null;
+			photoPreview = '';
+		} else if (kind === 'audio') {
+			revokePreview(audioPreview);
+			audioBlob = null;
+			audioPreview = '';
+		} else {
+			revokePreview(videoPreview);
+			videoBlob = null;
+			videoPreview = '';
+		}
+	}
+
+	function getExtension(type: string) {
+		const mime = type.split(';')[0];
+
+		const extensions: Record<string, string> = {
+			'image/jpeg': 'jpg',
+			'image/png': 'png',
+			'image/webp': 'webp',
+			'audio/webm': 'webm',
+			'audio/mp4': 'm4a',
+			'audio/ogg': 'ogg',
+			'video/webm': 'webm',
+			'video/mp4': 'mp4'
+		};
+
+		return extensions[mime] ?? '';
+	}
+
+	async function uploadMedia(file: File | Blob, kind: 'photo' | 'audio' | 'video') {
+		const auth = getFirebaseAuth();
+
+		if (!auth.currentUser) {
+			await signInAnonymously(auth);
+		}
+
+		const token = await auth.currentUser!.getIdToken();
+		const type = file.type || '';
+		const extension = getExtension(type);
+
+		if (!extension) {
+			throw new Error(`Unsupported ${kind} format: ${type || 'unknown'}`);
+		}
+
+		const form = new FormData();
+
+		form.append('file', file, `${kind}.${extension}`);
+		form.append('kind', kind);
+
+		const response = await fetch('/api/media/upload', {
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${token}`
+			},
+			body: form
+		});
+
+		const result = await response.json();
+
+		if (!response.ok) {
+			throw new Error(result.error || `Could not upload ${kind}.`);
+		}
+
+		return {
+			path: result.path as string,
+			mimeType: type.split(';')[0],
+			size: file.size,
+			kind
+		};
+	}
+
+	async function finishSubmission() {
+		if ((photoFile || audioBlob || videoBlob) && !mediaConsent) {
+			mediaError = 'Please accept the media privacy notice, or remove your attachments.';
+			return;
+		}
+
+		mediaUploading = true;
+		mediaError = '';
+
+		try {
+			const media: Record<string, unknown> = {};
+
+			if (photoFile) {
+				media.photo = await uploadMedia(photoFile, 'photo');
+			}
+
+			if (audioBlob) {
+				media.audio = await uploadMedia(audioBlob, 'audio');
+			}
+
+			if (videoBlob) {
+				media.video = await uploadMedia(videoBlob, 'video');
+			}
+
+			await saveResponse(media);
+		} catch (error) {
+			console.error(error);
+
+			mediaError =
+				error instanceof Error ? error.message : 'Media upload failed. Please try again.';
+		} finally {
+			mediaUploading = false;
+		}
+	}
+
+	onDestroy(() => {
+		if (activeRecorder && activeRecorder.state !== 'inactive') {
+			activeRecorder.stop();
+		}
+
+		stopActiveStream();
+
+		revokePreview(photoPreview);
+		revokePreview(audioPreview);
+		revokePreview(videoPreview);
+	});
 
 	let current = $derived({
 		...questions[step],
@@ -194,7 +465,7 @@
 		}
 
 		if (step === questions.length - 1) {
-			await saveResponse();
+			stage = 'media';
 			return;
 		}
 
@@ -310,22 +581,23 @@
 					<h2>Before you continue.</h2>
 
 					<p>
-						This quiz explores your thoughts and experiences relating to {subject}.
+						Your name, age and written answers will be collected for this project. Your name and age
+						are for the project administrator and will not be shown in the exhibition.
 					</p>
 
 					<p>
-						Your name, age and responses will be collected, and some will be displayed publically in
-						an exhibition, of how people treat humanities and arts students in society.
+						Some written answers may be displayed anonymously in the exhibition. Please do not
+						include addresses, phone numbers, school details or other private information.
 					</p>
 
 					<p>
-						These will only be displayed in the exhibition, and will be deleted afterwards. Your
-						responses will never be used for any other purposes, or shared with third parties, for
-						any reason. Please do not share personal information in your responses.
+						Photos, audio and video are optional. Submitted media is stored privately for project
+						review and is not automatically included in the exhibition. If you are under 18, ask a
+						parent or guardian and your school before participating.
 					</p>
 
 					<p class="disclaimer-final">
-						By continuing, you acknowledge that your responses will be submitted.
+						By continuing, you acknowledge that your written answers will be submitted.
 					</p>
 				</div>
 
@@ -337,6 +609,139 @@
 				<button class="back-button" onclick={() => (stage = 'selection')}>
 					← Choose another field
 				</button>
+			</section>
+		{:else if stage === 'media'}
+			<section class="media-stage screen-enter">
+				<div class="media-intro">
+					<p class="eyebrow">{subject.toUpperCase()} · OPTIONAL MEDIA</p>
+					<h1>Add a little<br /><em>more.</em></h1>
+					<p class="question-text">
+						You can attach a photo, a short voice recording or a video. Every item is optional.
+					</p>
+					<p class="media-privacy">
+						Uploads are stored privately and can only be viewed by the project administrator. They
+						will not automatically appear in the exhibition.
+					</p>
+				</div>
+
+				<div class="media-options">
+					<article class="media-card">
+						<p class="eyebrow">01 / PHOTO</p>
+						<h2>Share an image.</h2>
+
+						{#if photoPreview}
+							<img src={photoPreview} alt="Selected photo preview" />
+							<button class="media-remove" onclick={() => removeMedia('photo')}>
+								Remove photo
+							</button>
+						{:else}
+							<label class="media-file-label">
+								Choose or take a photo
+								<input
+									class="media-file-input"
+									type="file"
+									accept="image/jpeg,image/png,image/webp"
+									capture="environment"
+									onchange={(event) => setPhoto(event.currentTarget.files?.[0] ?? null)}
+								/>
+							</label>
+							<p class="media-hint">JPG, PNG or WebP · Maximum 25 MB</p>
+						{/if}
+					</article>
+
+					<article class="media-card">
+						<p class="eyebrow">02 / AUDIO</p>
+						<h2>Say something.</h2>
+
+						{#if audioPreview}
+							<audio controls src={audioPreview}></audio>
+							<button class="media-remove" onclick={() => removeMedia('audio')}>
+								Remove audio
+							</button>
+						{:else if recording === 'audio'}
+							<p class="recording-label">Recording audio…</p>
+							<button class="media-action" onclick={stopRecording}> Stop recording </button>
+						{:else}
+							<button class="media-action" onclick={() => startRecording('audio')}>
+								Start voice recording
+							</button>
+							<p class="media-hint">Microphone permission required · Maximum 25 MB</p>
+						{/if}
+					</article>
+
+					<article class="media-card">
+						<p class="eyebrow">03 / VIDEO</p>
+						<h2>Show your perspective.</h2>
+
+						{#if videoPreview}
+							<video controls playsinline src={videoPreview}></video>
+							<button class="media-remove" onclick={() => removeMedia('video')}>
+								Remove video
+							</button>
+						{:else if recording === 'video'}
+							<p class="recording-label">Recording video…</p>
+							<button class="media-action" onclick={stopRecording}> Stop recording </button>
+						{:else}
+							<button class="media-action" onclick={() => startRecording('video')}>
+								Start video recording
+							</button>
+							<p class="media-hint">Camera and microphone permission required · Maximum 25 MB</p>
+						{/if}
+					</article>
+				</div>
+
+				{#if photoFile || audioBlob || videoBlob}
+					<label class="media-consent">
+						<input type="checkbox" bind:checked={mediaConsent} />
+						<span>
+							I understand these optional files will be stored privately for project review and will
+							not automatically be shown publicly.
+						</span>
+					</label>
+				{/if}
+
+				{#if mediaError}
+					<p class="media-error">{mediaError}</p>
+				{/if}
+
+				{#if saveError}
+					<p class="media-error">{saveError}</p>
+				{/if}
+
+				<div class="media-actions">
+					<button
+						class="back-button"
+						onclick={() => {
+							stage = 'quiz';
+							step = questions.length - 1;
+						}}
+					>
+						← Back to last answer
+					</button>
+
+					<button
+						class="primary-button"
+						onclick={finishSubmission}
+						disabled={mediaUploading || recording !== ''}
+					>
+						<span>{mediaUploading ? 'Submitting…' : 'Submit response'}</span>
+						<span class="button-arrow">↗</span>
+					</button>
+
+					<button
+						class="media-skip"
+						onclick={() => {
+							removeMedia('photo');
+							removeMedia('audio');
+							removeMedia('video');
+							mediaConsent = false;
+							finishSubmission();
+						}}
+						disabled={mediaUploading || recording !== ''}
+					>
+						Skip media and submit
+					</button>
+				</div>
 			</section>
 		{:else if !completed}
 			<section class:question-right={step % 2 === 1} class="question screen-enter">
@@ -1930,6 +2335,156 @@
 			animation-duration: 0.01ms !important;
 			animation-iteration-count: 1 !important;
 			transition-duration: 0.01ms !important;
+		}
+	}
+
+	.media-stage {
+		width: 100%;
+		max-width: 900px;
+		padding: 30px 0;
+	}
+
+	.media-intro {
+		max-width: 620px;
+		margin: 0 auto 30px;
+		text-align: center;
+	}
+
+	.media-intro h1 {
+		font-family: 'Instrument Serif', serif;
+		font-size: clamp(48px, 7vw, 76px);
+		font-weight: 400;
+		line-height: 0.95;
+		margin: 18px 0;
+	}
+
+	.media-intro h1 em {
+		color: #d93b32;
+	}
+
+	.media-privacy,
+	.media-hint {
+		font-size: 10px;
+		line-height: 1.8;
+		opacity: 0.65;
+	}
+
+	.media-options {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 12px;
+	}
+
+	.media-card {
+		min-width: 0;
+		padding: 20px;
+		background: #f4eee0;
+		border: 1px solid #211f1825;
+	}
+
+	.media-card h2 {
+		font-family: 'Instrument Serif', serif;
+		font-size: 27px;
+		font-weight: 400;
+		margin: 10px 0 22px;
+	}
+
+	.media-file-label,
+	.media-action {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 44px;
+		padding: 12px 14px;
+		background: #211f18;
+		color: #f4eee0;
+		border: 0;
+		font-size: 10px;
+		cursor: pointer;
+	}
+
+	.media-file-input {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		opacity: 0;
+	}
+
+	.media-card img,
+	.media-card video {
+		display: block;
+		width: 100%;
+		max-height: 220px;
+		object-fit: contain;
+		background: #211f18;
+		margin: 12px 0;
+	}
+
+	.media-card audio {
+		width: 100%;
+		margin: 12px 0;
+	}
+
+	.media-remove,
+	.media-skip {
+		display: block;
+		border: 0;
+		background: transparent;
+		color: #d93b32;
+		padding: 12px 0;
+		font: inherit;
+		font-size: 10px;
+		cursor: pointer;
+	}
+
+	.media-consent {
+		display: flex;
+		align-items: flex-start;
+		gap: 10px;
+		max-width: 680px;
+		margin: 22px auto;
+		font-size: 10px;
+		line-height: 1.7;
+		cursor: pointer;
+	}
+
+	.media-consent input {
+		margin-top: 2px;
+		accent-color: #2879a7;
+	}
+
+	.recording-label {
+		font-size: 10px;
+		color: #d93b32;
+		margin: 15px 0;
+	}
+
+	.media-error {
+		color: #b3261e;
+		font-size: 10px;
+		text-align: center;
+		margin: 15px 0;
+	}
+
+	.media-actions {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 12px;
+		margin-top: 25px;
+	}
+
+	.media-actions .primary-button {
+		min-width: 230px;
+	}
+
+	@media (max-width: 700px) {
+		.media-options {
+			grid-template-columns: 1fr;
+		}
+
+		.media-card {
+			padding: 18px;
 		}
 	}
 </style>
